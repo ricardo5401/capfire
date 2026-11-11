@@ -35,14 +35,25 @@ class CommandRunner
   # Exposed as a class method so other components (notably AppConfig#task_for
   # building the built-in `sync` task) can compose the same primitive without
   # reaching into runner internals.
+  #
+  # The trailing `cd .` makes RVM re-read `.ruby-version` after the reset,
+  # so a commit that bumps Ruby deploys on the new Ruby on its first run.
   def self.git_sync_command(branch:)
     ref = branch.to_s.shellescape
     [
       'git fetch --prune origin',
       "git checkout #{ref}",
-      "git reset --hard origin/#{ref}"
+      "git reset --hard origin/#{ref}",
+      'cd .'
     ].join(' && ')
   end
+
+  # Ruby version-manager state inherited from Capfire's own Ruby (RVM,
+  # rbenv, asdf). Bundler.with_unbundled_env leaves it in place, so without
+  # scrubbing it every app runs on Capfire's Ruby and ignores its own
+  # `.ruby-version` ("Your Ruby version is 3.3.13, but your Gemfile
+  # specified 4.0.9"). The login shell below re-resolves it per app.
+  RUBY_ENV_KEY = /\A(rvm_|GEM_)|\A(MY_RUBY_HOME|RUBY_VERSION|RBENV_VERSION|ASDF_RUBY_VERSION)\z/
 
   attr_reader :app, :env, :branch, :command, :work_dir, :pid
 
@@ -119,15 +130,25 @@ class CommandRunner
     self.class.git_sync_command(branch: branch)
   end
 
-  # Uses `sh -c` so custom `capfire.yml` commands can include pipes, env vars,
-  # chained commands, or call arbitrary scripts transparently.
+  # Runs through a login `bash` that `cd`s into the app: the login profile
+  # loads RVM/rbenv/asdf and the `cd` lets them pick the app's
+  # `.ruby-version`. The shell still lets custom `capfire.yml` commands use
+  # pipes, env vars, chained commands, or arbitrary scripts.
+  def shell_argv(command_string)
+    [ 'bash', '-lc', "cd #{work_dir.shellescape} && #{command_string}" ]
+  end
+
+  def child_env
+    ENV.keys.grep(RUBY_ENV_KEY).to_h { |key| [ key, nil ] }
+  end
+
   #
   # PTY.spawn implicitly creates a new session/process group for the child,
   # so the spawned PID is also the pgid. AbortService relies on this: it
   # signals the negative PID (`Process.kill('-TERM', pid)`) to nuke the
   # whole tree (sh + cap + ssh + ruby) instead of orphaning subprocesses.
   def run_with_pty(command_string, &block)
-    PTY.spawn({ 'TERM' => 'xterm-256color' }, 'sh', '-c', command_string, chdir: work_dir) do |reader, _writer, pid|
+    PTY.spawn(child_env.merge('TERM' => 'xterm-256color'), *shell_argv(command_string), chdir: work_dir) do |reader, _writer, pid|
       record_pid(pid)
       reader.each_line { |line| block&.call(line.chomp) }
     rescue Errno::EIO
@@ -149,7 +170,7 @@ class CommandRunner
   def run_with_open3(command_string, &block)
     exit_code = 1
     Open3.popen2e(
-      'sh', '-c', command_string,
+      child_env, *shell_argv(command_string),
       chdir: work_dir, pgroup: true
     ) do |_stdin, stdout_err, wait_thr|
       record_pid(wait_thr.pid)

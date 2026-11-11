@@ -107,7 +107,7 @@ RSpec.describe AppConfig do
         result = cfg.task_for(name: 'sync', env: 'production', branch: 'master')
         expect(result).to eq(
           'git fetch --prune origin && git checkout master && ' \
-          'git reset --hard origin/master && uv sync'
+          'git reset --hard origin/master && cd . && uv sync'
         )
       end
 
