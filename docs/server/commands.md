@@ -24,6 +24,7 @@ so the short form works out of the box.
 | `capfire tokens create` | Create and sign a new API token |
 | `capfire tokens list` | List tokens known to this instance |
 | `capfire tokens revoke ID` | Revoke a token by numeric id or jti |
+| `capfire tokens renew ID` | Issue a replacement token (same grants) and revoke the old one |
 | `capfire project add URL` | Clone a git repo into `$CAPFIRE_APPS_ROOT` |
 | `capfire project list` | List apps registered under the apps root |
 | `capfire service restart` | `systemctl restart capfire.service` |
@@ -112,6 +113,17 @@ capfire tokens revoke d9ae2c5a-3d28-4e29-a5c0-5f7c3e4e9a23   # by jti
 Revocation is immediate: the `jti` is written to `revoked_tokens` and every
 subsequent decode rejects it. Prefer revocation over rotating the global
 JWT secret — rotating invalidates *every* outstanding token.
+
+### `tokens renew`
+
+```bash
+capfire tokens renew 12                    # keeps the original lifetime
+capfire tokens renew 12 --expires-in=30d   # new expiry
+```
+
+Signs a new token with the same name and grants, prints it once, and revokes
+the old one in the same transaction. JWT expiry can't be extended in place, so
+renewing always means a new token.
 
 ---
 
