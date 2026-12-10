@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module CapfireCli
-  # `bin/capfire tokens create|list|revoke` subcommands.
+  # `bin/capfire tokens create|list|renew|revoke` subcommands.
   class TokensCommand < Thor
     package_name 'capfire tokens'
 
@@ -61,6 +61,44 @@ module CapfireCli
       persist_token!(jti: jti, name: options[:name], grants: grants,
                      issued_at: issued_at, expires_at: expires_at)
 
+      print_new_token(claims: claims, token: token, expires_at: expires_at)
+    end
+
+    desc 'renew TOKEN_ID', 'Issue a replacement token with the same name and grants, then revoke the old one'
+    long_desc <<~DESC
+      Signs a new JWT copying the name and grants of TOKEN_ID (numeric id or jti),
+      prints it once, and revokes the old token in the same transaction.
+
+      Without --expires-in the new token keeps the original lifetime
+      (expires_at - issued_at); a non-expiring token stays non-expiring.
+
+        bin/capfire tokens renew 12
+        bin/capfire tokens renew 12 --expires-in=30d
+    DESC
+    method_option :"expires-in", type: :string, required: false,
+                                 desc: 'Expiry like "24h", "7d". Defaults to the old token\'s lifetime.'
+    def renew(token_id)
+      old = find_token(token_id)
+      if old.nil? || old.revoked?
+        warn(old ? "token already revoked: #{token_id}" : "token not found: #{token_id}")
+        exit 1
+      end
+
+      grants = old.grants_list
+      issued_at = Time.current
+      expires_at = parse_expiry(options[:"expires-in"]) ||
+                   (old.expires_at && old.issued_at && issued_at + (old.expires_at - old.issued_at))
+      jti = SecureRandom.uuid
+
+      token, claims = JwtService.encode(name: old.name, grants: grants, expires_at: expires_at,
+                                        jti: jti, issued_at: issued_at)
+
+      ApiToken.transaction do
+        persist_token!(jti: jti, name: old.name, grants: grants, issued_at: issued_at, expires_at: expires_at)
+        old.revoke!(reason: "renewed as #{jti}")
+      end
+
+      puts "revoked token ##{old.id} (#{old.name})"
       print_new_token(claims: claims, token: token, expires_at: expires_at)
     end
 
